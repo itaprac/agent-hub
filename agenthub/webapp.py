@@ -340,7 +340,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def put_usage_settings(self) -> None:
         payload = self.read_json()
-        allowed = {"claude", "codex", "grok", "cursor", "cursorToken"}
+        allowed = set(usage.SOURCE_FLAGS) | {"cursorToken"}
         unknown = sorted(set(payload) - allowed)
         if unknown:
             raise ApiError(400, f"unknown usage setting: {', '.join(unknown)}")

@@ -57,7 +57,7 @@ def _keep_transcript_metadata(monkeypatch, transcript: Path) -> None:
 
 
 def _disabled_sources() -> dict[str, bool]:
-    return {"claude": False, "codex": False, "grok": False, "cursor": False}
+    return {"claude": False, "codex": False, "antigravity": False, "grok": False, "cursor": False}
 
 
 def test_summary_uses_host_time_zone_by_default(monkeypatch, tmp_path: Path) -> None:
@@ -476,7 +476,10 @@ def test_read_summary_includes_grok_only_when_enabled() -> None:
         try:
             off = usage.read_summary(
                 days=90,
-                settings={"claude": False, "codex": True, "grok": False, "cursor": False, "cursorToken": ""},
+                settings={
+                    "claude": False, "codex": True, "antigravity": False,
+                    "grok": False, "cursor": False, "cursorToken": "",
+                },
             )
             assert_eq([s["provider"] for s in off["sources"]], ["codex"], "disabled claude omitted")
             on = usage.read_summary(days=90, settings={"grok": True, "cursor": False, "cursorToken": ""})
@@ -653,3 +656,90 @@ def test_auto_review_does_not_guess_an_unrelated_model_price():
     totals = {**usage._empty_totals(), "outputTokens": 100}
     rates = {"gpt-5.3-codex": {"input": 1e-6, "output": 2e-6, "cacheRead": 1e-7, "cacheCreate": 1e-6}}
     assert usage._price("codex-auto-review", totals, None, rates) == (0.0, 0.0, "unpriced")
+
+
+def test_antigravity_transcripts_and_effort_pricing(monkeypatch, tmp_path: Path) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setattr(usage, "_ensure_rates_refresh", lambda: None)
+    monkeypatch.setattr(usage, "_rates_state", lambda: ("fresh", 1, 1))
+    monkeypatch.setattr(
+        usage,
+        "_RATES",
+        {
+            "gemini-4-neon": {
+                "input": 3e-6,
+                "output": 1.5e-5,
+                "cacheRead": 1.5e-7,
+                "cacheCreate": 3e-6,
+            }
+        },
+    )
+    now = datetime.now(timezone.utc) - timedelta(seconds=5)
+    t3_logs = (
+        tmp_path
+        / ".t3"
+        / "userdata"
+        / "providers"
+        / "antigravity"
+        / "inst-1"
+        / "antigravity-acp"
+        / "brain"
+        / "conv-123"
+        / ".system_generated"
+        / "logs"
+    )
+    t3_logs.mkdir(parents=True)
+    # Only transcript.jsonl is read; transcript_full.jsonl must not double-count.
+    lines = [
+        json.dumps(
+            {
+                "step_index": 1,
+                "source": "MODEL",
+                "type": "PLANNER_RESPONSE",
+                "created_at": now.isoformat(),
+                "model": "gemini-4-neon-high",
+                "input_tokens": 1000,
+                "cache_read_tokens": 2000,
+                "output_tokens": 100,
+            }
+        ),
+        json.dumps(
+            {
+                "step_index": 2,
+                "source": "SYSTEM",
+                "type": "CHECKPOINT",
+                "created_at": now.isoformat(),
+                "input_tokens": 500,
+                "cache_read_tokens": 0,
+                "output_tokens": 50,
+            }
+        ),
+    ]
+    (t3_logs / "transcript.jsonl").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    (t3_logs / "transcript_full.jsonl").write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+    summary = usage.read_summary(
+        days=7,
+        time_zone="UTC",
+        settings={
+            "claude": False,
+            "codex": False,
+            "antigravity": True,
+            "grok": False,
+            "cursor": False,
+        },
+    )
+    assert len(summary["buckets"]) == 1
+    bucket = summary["buckets"][0]
+    assert bucket["provider"] == "antigravity"
+    assert bucket["model"] == "gemini-4-neon-high"
+    assert bucket["totals"]["uncachedInputTokens"] == 1500
+    assert bucket["totals"]["cachedInputTokens"] == 2000
+    assert bucket["totals"]["outputTokens"] == 150
+    assert bucket["sessions"] == 1
+    assert bucket["unpricedRecords"] == 0
+    # 1500 * 3e-6 + 2000 * 1.5e-7 + 150 * 1.5e-5 = 0.0045 + 0.0003 + 0.00225 = 0.00705
+    assert abs(bucket["costUsd"] - 0.00705) < 1e-9
+    assert summary["sources"][0]["provider"] == "antigravity"
+    assert summary["sources"][0]["status"] == "ok"
+    assert summary["sources"][0]["sessions"] == 1

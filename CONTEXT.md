@@ -125,7 +125,7 @@ _Avoid_: merge error, rebase failure
 ### Usage analytics
 
 **Usage source**:
-An external agent tool whose activity the usage analytics reads on this Machine: Claude Code, Codex, Grok, or Cursor.
+An external agent tool whose activity the usage analytics reads on this Machine: Claude Code, Codex, Antigravity, Grok, or Cursor.
 _Avoid_: provider, integration
 
 **Transcript**:

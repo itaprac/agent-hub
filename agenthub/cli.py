@@ -164,7 +164,7 @@ def main(argv: list[str] | None = None) -> int:
             # A remote read includes all local transcript sources. Cursor is an
             # account API and must be fetched only once, on the controller.
             summary = usage.read_summary(args.days, args.time_zone, {
-                "claude": True, "codex": True, "grok": True, "cursor": False,
+                "claude": True, "codex": True, "antigravity": True, "grok": True, "cursor": False,
             }, wait_for_rates=True)
             from . import plan_limits
 

@@ -281,6 +281,38 @@ def _skill_is_selected(
     )
 
 
+def _t3_antigravity_config_dirs() -> list[Path]:
+    """T3 Code isolates each Antigravity provider instance under ~/.t3/userdata/providers/antigravity."""
+    root = Path.home() / ".t3" / "userdata" / "providers" / "antigravity"
+    if not root.is_dir():
+        return []
+    try:
+        entries = sorted(root.iterdir(), key=lambda item: item.name)
+    except OSError:
+        return []
+    dirs: list[Path] = []
+    for entry in entries:
+        if not entry.is_dir():
+            continue
+        cfg = entry / "config"
+        if cfg.is_dir() and not cfg.is_symlink():
+            dirs.append(cfg)
+    return dirs
+
+
+def _extra_antigravity_paths(primary: Path, child_name: str) -> list[Path]:
+    seen = {primary.resolve(strict=False)}
+    extras: list[Path] = []
+    for cfg in _t3_antigravity_config_dirs():
+        candidate = cfg / child_name
+        resolved = candidate.resolve(strict=False)
+        if resolved in seen:
+            continue
+        seen.add(resolved)
+        extras.append(candidate)
+    return extras
+
+
 def load_machine_projection(repo: Path, *, copy: bool = False) -> MachineProjection:
     """Resolve selected Agents and targets for the current Machine."""
     repo = Path(repo).expanduser().resolve()
@@ -308,26 +340,30 @@ def load_machine_projection(repo: Path, *, copy: bool = False) -> MachineProject
     skill_sources = skill_directories(repo / "skills")
     for agent in agents:
         if agent.skills_global and not agent.universal:
-            directory = Path(agent.skills_global)
-            targets = [
-                SkillTarget(
-                    agent.name,
-                    None,
-                    source.name,
-                    source,
-                    directory / source.name,
-                    agent.mode,
-                )
-                for source in skill_sources
-                if _skill_is_selected(
-                    settings["skills"], machine_id, source.name, agent.name
-                )
-            ]
-            skill_targets.extend(targets)
-            if agent.mode == "symlink":
-                managed.setdefault(directory, set()).update(
-                    item.name for item in targets
-                )
+            primary_dir = Path(agent.skills_global)
+            skill_dirs = [primary_dir]
+            if agent.name == "antigravity":
+                skill_dirs.extend(_extra_antigravity_paths(primary_dir, "skills"))
+            for directory in skill_dirs:
+                targets = [
+                    SkillTarget(
+                        agent.name,
+                        None,
+                        source.name,
+                        source,
+                        directory / source.name,
+                        agent.mode,
+                    )
+                    for source in skill_sources
+                    if _skill_is_selected(
+                        settings["skills"], machine_id, source.name, agent.name
+                    )
+                ]
+                skill_targets.extend(targets)
+                if agent.mode == "symlink":
+                    managed.setdefault(directory, set()).update(
+                        item.name for item in targets
+                    )
         # A disabled AGENTS.md keeps the Managed block, with only the enabled sources.
         if agent.instructions_global and (
             (repo / "AGENTS.md").is_file() or (repo / "disabled" / "AGENTS.md").is_file()
@@ -343,15 +379,20 @@ def load_machine_projection(repo: Path, *, copy: bool = False) -> MachineProject
             content = "\n\n".join(
                 path.read_text(encoding="utf-8").rstrip("\n") for path in sources
             )
-            instruction_targets.append(
-                InstructionTarget(
-                    agent.name,
-                    None,
-                    sources,
-                    content,
-                    Path(agent.instructions_global),
+            primary_inst = Path(agent.instructions_global)
+            inst_paths = [primary_inst]
+            if agent.name == "antigravity":
+                inst_paths.extend(_extra_antigravity_paths(primary_inst, primary_inst.name))
+            for inst_path in inst_paths:
+                instruction_targets.append(
+                    InstructionTarget(
+                        agent.name,
+                        None,
+                        sources,
+                        content,
+                        inst_path,
+                    )
                 )
-            )
     from .projects import load_projects
 
     try:

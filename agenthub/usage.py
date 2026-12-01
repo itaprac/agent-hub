@@ -1,9 +1,9 @@
 """Scan coding-agent transcripts and return priced usage buckets.
 
 Mirrors T3 Code's UsageService: read the provider CLIs' own session files
-(~/.claude/projects, ~/.codex/sessions, ~/.grok/sessions), not agent-hub's
-own logs. Cursor has no local token ledger, so it is fetched from the
-dashboard API when a session token is configured.
+(~/.claude/projects, ~/.codex/sessions, Antigravity brain transcripts,
+~/.grok/sessions), not agent-hub's own logs. Cursor has no local token ledger,
+so it is fetched from the dashboard API when a session token is configured.
 """
 
 from __future__ import annotations
@@ -36,14 +36,21 @@ MODEL_ALIASES = {
     "grok-4.6-build": "grok-4.6",
     "grok-build": "grok-4.6",
 }
+EFFORT_SUFFIXES = ("-minimal", "-low", "-medium", "-high", "-xhigh")
 FORK_COPY_MAX_GAP_MS = 1000
 # Grok stamps cost as integer ticks so sums stay exact. 1 USD = 10^10 ticks.
 USD_TICKS = 10_000_000_000
 CURSOR_EVENTS_URL = "https://cursor.com/api/dashboard/get-filtered-usage-events"
 CURSOR_PAGE_SIZE = 200
 CURSOR_MAX_PAGES = 50
-SOURCE_FLAGS = ("claude", "codex", "grok", "cursor")
-SOURCE_DEFAULTS = {"claude": True, "codex": True, "grok": False, "cursor": False}
+SOURCE_FLAGS = ("claude", "codex", "antigravity", "grok", "cursor")
+SOURCE_DEFAULTS = {
+    "claude": True,
+    "codex": True,
+    "antigravity": True,
+    "grok": False,
+    "cursor": False,
+}
 SNAPSHOT_TTL_S = 60
 SNAPSHOT_MAX_ENTRIES = 32
 FILE_CACHE_MAX_ENTRIES = 2048
@@ -221,6 +228,7 @@ def public_settings(settings: dict[str, Any] | None = None) -> dict[str, Any]:
     return {
         "claude": _source_enabled(current, "claude"),
         "codex": _source_enabled(current, "codex"),
+        "antigravity": _source_enabled(current, "antigravity"),
         "grok": _source_enabled(current, "grok"),
         "cursor": _source_enabled(current, "cursor"),
         "cursorTokenSet": bool(current.get("cursorToken") or current.get("cursorTokenSet")),
@@ -401,17 +409,28 @@ def _parse_rate_table(document: Any) -> dict[str, dict[str, float]]:
     return table
 
 
+def _rate_candidates(key: str) -> list[str]:
+    candidates = [key, f"{key}-preview"]
+    for suffix in EFFORT_SUFFIXES:
+        if key.endswith(suffix) and len(key) > len(suffix):
+            base = key[: -len(suffix)]
+            candidates.append(base)
+            candidates.append(f"{base}-preview")
+    return candidates
+
+
 def _lookup_rate_in(rates: dict[str, dict[str, float]], model: str) -> dict[str, float] | None:
     key = _normalize_model(model)
     if not key or key in UNPRICEABLE:
         return None
     if "@" in key:
         key = key.split("@", 1)[0]
-    if key in rates:
-        return rates[key]
-    alias = MODEL_ALIASES.get(key)
-    if alias and alias in rates:
-        return rates[alias]
+    for candidate in _rate_candidates(key):
+        if candidate in rates:
+            return rates[candidate]
+        alias = MODEL_ALIASES.get(candidate)
+        if alias and alias in rates:
+            return rates[alias]
     return None
 
 
@@ -744,6 +763,71 @@ def _parse_cursor_event(event: Any) -> dict[str, Any] | None:
     }
 
 
+def _antigravity_session_id(path: Path) -> str:
+    parts = path.parts
+    for index in range(len(parts) - 1, -1, -1):
+        if parts[index] == "brain" and index + 1 < len(parts):
+            return parts[index + 1]
+    return path.parent.name
+
+
+def _parse_antigravity_line(
+    line: str, state: dict[str, Any], session_id: str
+) -> dict[str, Any] | None:
+    if "_tokens" not in line:
+        return None
+    try:
+        record = json.loads(line)
+    except json.JSONDecodeError:
+        return None
+    if not isinstance(record, dict):
+        return None
+    timestamp_ms = _parse_ts_ms(record.get("created_at") or record.get("timestamp"))
+    if timestamp_ms is None:
+        return None
+    raw_model = record.get("model")
+    if isinstance(raw_model, str) and raw_model.strip():
+        model = raw_model.strip()
+        state["model"] = model
+    elif isinstance(state.get("model"), str) and state["model"]:
+        model = state["model"]
+    else:
+        return None
+    # Antigravity records input_tokens as uncached tokens alongside cache_read_tokens.
+    input_tokens = _int(record.get("input_tokens"))
+    cached = _int(record.get("cache_read_tokens"))
+    created = _int(record.get("cache_creation_tokens"))
+    output_tokens = _int(record.get("output_tokens"))
+    raw_reasoning = (
+        record.get("thinking_tokens")
+        if record.get("thinking_tokens") is not None
+        else record.get("reasoning_tokens")
+    )
+    totals = {
+        "uncachedInputTokens": input_tokens,
+        "cachedInputTokens": cached,
+        "cacheCreationTokens": created,
+        "outputTokens": output_tokens,
+        "reasoningTokens": min(output_tokens, _int(raw_reasoning)),
+    }
+    if _token_sum(totals) == 0:
+        return None
+    step_index = record.get("step_index")
+    if session_id and isinstance(step_index, int) and not isinstance(step_index, bool):
+        dedupe = f"antigravity:{session_id}:{step_index}"
+    else:
+        dedupe = f"antigravity:{session_id}:{timestamp_ms}:{model}:{input_tokens}:{cached}:{output_tokens}"
+    return {
+        "provider": "antigravity",
+        "timestampMs": timestamp_ms,
+        "model": model,
+        "sessionId": session_id,
+        "totals": totals,
+        "reportedCostUsd": None,
+        "dedupeKey": dedupe,
+    }
+
+
 def _read_file(path: Path, provider: str) -> list[dict[str, Any]]:
     try:
         stat = path.stat()
@@ -765,6 +849,7 @@ def _read_file(path: Path, provider: str) -> list[dict[str, Any]]:
         "suppressingForkCopies": False,
         "forkCopyAnchorMs": 0,
     }
+    session_id = _antigravity_session_id(path) if provider == "antigravity" else ""
     try:
         with path.open("r", encoding="utf-8", errors="replace") as handle:
             for line in handle:
@@ -773,6 +858,9 @@ def _read_file(path: Path, provider: str) -> list[dict[str, Any]]:
                     batch = [parsed] if parsed is not None else []
                 elif provider == "grok":
                     batch = _parse_grok_line(line)
+                elif provider == "antigravity":
+                    parsed = _parse_antigravity_line(line, state, session_id)
+                    batch = [parsed] if parsed is not None else []
                 else:
                     parsed = _parse_codex_line(line, state)
                     batch = [parsed] if parsed is not None else []
@@ -825,6 +913,40 @@ def _grok_dir() -> Path:
     return Path.home() / ".grok" / "sessions"
 
 
+def _antigravity_dirs() -> list[Path]:
+    home = Path.home()
+    candidates: list[Path] = []
+    t3_root = home / ".t3" / "userdata" / "providers" / "antigravity"
+    if t3_root.is_dir():
+        try:
+            entries = sorted(t3_root.iterdir(), key=lambda item: item.name)
+        except OSError:
+            entries = []
+        for entry in entries:
+            if not entry.is_dir():
+                continue
+            for sub in ("antigravity-acp", "antigravity-cli"):
+                brain = entry / sub / "brain"
+                if brain.is_dir():
+                    candidates.append(brain)
+    for rel in (
+        Path(".gemini") / "antigravity" / "brain",
+        Path(".gemini") / "antigravity-acp" / "brain",
+        Path(".gemini") / "antigravity-cli" / "brain",
+    ):
+        brain = home / rel
+        if brain.is_dir():
+            candidates.append(brain)
+    unique: list[Path] = []
+    seen: set[Path] = set()
+    for path in candidates:
+        resolved = path.resolve(strict=False)
+        if resolved not in seen:
+            seen.add(resolved)
+            unique.append(path)
+    return unique
+
+
 def _list_named(root: Path, name: str, min_mtime: float) -> list[Path]:
     if not root.is_dir():
         return []
@@ -842,12 +964,17 @@ def _list_named(root: Path, name: str, min_mtime: float) -> list[Path]:
     return files
 
 
-def _provider_dirs() -> list[tuple[str, Path, str | None]]:
-    # (provider, directory, filename or None for all *.jsonl)
+def _provider_dirs() -> list[tuple[str, list[Path], Path, str | None]]:
+    # (provider, directories, fallback display path, filename or None for all *.jsonl)
+    claude = _claude_dir()
+    codex = _codex_dir()
+    grok = _grok_dir()
+    antigravity = _antigravity_dirs()
     return [
-        ("claude", _claude_dir(), None),
-        ("codex", _codex_dir(), None),
-        ("grok", _grok_dir(), "updates.jsonl"),
+        ("claude", [claude], claude, None),
+        ("codex", [codex], codex, None),
+        ("antigravity", antigravity, Path.home() / ".gemini" / "antigravity" / "brain", "transcript.jsonl"),
+        ("grok", [grok], grok, "updates.jsonl"),
     ]
 
 
@@ -980,14 +1107,15 @@ def _build_summary(days: int, time_zone: str | None, settings: dict[str, Any]) -
             cell["sessions"].add(record["sessionId"])
             sessions.add(record["sessionId"])
 
-    for provider, directory, filename in _provider_dirs():
+    for provider, directories, fallback_path, filename in _provider_dirs():
         if provider not in enabled:
             continue
-        if not directory.is_dir():
+        existing = [directory for directory in directories if directory.is_dir()]
+        if not existing:
             sources.append(
                 {
                     "provider": provider,
-                    "path": str(directory),
+                    "path": str(fallback_path),
                     "status": "missing",
                     "scannedFiles": 0,
                     "sessions": 0,
@@ -996,7 +1124,16 @@ def _build_summary(days: int, time_zone: str | None, settings: dict[str, Any]) -
                 }
             )
             continue
-        files = _list_named(directory, filename, min_mtime) if filename else _list_jsonl(directory, min_mtime)
+        files: list[Path] = []
+        seen_paths: set[Path] = set()
+        for directory in existing:
+            listed = _list_named(directory, filename, min_mtime) if filename else _list_jsonl(directory, min_mtime)
+            for path in listed:
+                resolved = path.resolve(strict=False)
+                if resolved in seen_paths:
+                    continue
+                seen_paths.add(resolved)
+                files.append(path)
         sessions: set[str] = set()
         scanned = 0
         for path in files:
@@ -1009,7 +1146,7 @@ def _build_summary(days: int, time_zone: str | None, settings: dict[str, Any]) -
         sources.append(
             {
                 "provider": provider,
-                "path": str(directory),
+                "path": ", ".join(str(directory) for directory in existing),
                 "status": "ok",
                 "scannedFiles": scanned,
                 "sessions": len(sessions),

@@ -151,6 +151,12 @@ function paint(snapshot) {
           "Reads ~/.codex/sessions on this machine.",
         ),
         sourceRow(
+          "antigravity",
+          settings.antigravity,
+          PROVIDER_LABEL.antigravity,
+          "Reads Antigravity Gemini transcripts on this machine.",
+        ),
+        sourceRow(
           "grok",
           settings.grok,
           PROVIDER_LABEL.grok,

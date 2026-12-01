@@ -32,11 +32,13 @@
   "antigravity": {
     "name": "Antigravity",
     "universal": false,
-    "skills_global": "~/.gemini/antigravity/skills",
+    "skills_global": "~/.gemini/config/skills",
     "skills_project": ".agents/skills",
-    "instructions_global": null,
+    "instructions_global": "~/.gemini/config/AGENTS.md",
     "detect": [
-      "~/.gemini/antigravity"
+      "~/.gemini/config",
+      "~/.gemini/antigravity",
+      "~/.t3/userdata/providers/antigravity"
     ]
   },
   "antigravity-cli": {

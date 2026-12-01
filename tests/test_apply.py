@@ -444,3 +444,34 @@ def test_instruction_targets_never_overwrite_source_files(
         assert source.read_bytes() == original
         assert target.read_bytes() == original
         assert core.BEGIN_MARKER.encode() not in source.read_bytes()
+
+
+def test_antigravity_applies_to_global_and_t3_provider_config(content: Path, home: Path) -> None:
+    write(content / "hub.toml", '[agents]\nenabled = ["antigravity"]\nmode = "symlink"\n')
+    write(content / "agents" / "antigravity.md", "Antigravity overlay\n")
+    t3_cfg = home / ".t3" / "userdata" / "providers" / "antigravity" / "inst-a" / "config"
+    t3_cfg.mkdir(parents=True)
+    # Second instance already symlinks config/skills -> ~/.gemini/config/skills.
+    t3_linked = home / ".t3" / "userdata" / "providers" / "antigravity" / "inst-b" / "config"
+    t3_linked.mkdir(parents=True)
+    primary_skills = home / ".gemini" / "config" / "skills"
+    primary_skills.mkdir(parents=True)
+    (t3_linked / "skills").symlink_to(primary_skills, target_is_directory=True)
+
+    report = apply(content)
+    assert report.exit_code == 0
+
+    assert (primary_skills / "alpha").is_symlink()
+    assert (t3_cfg / "skills" / "alpha").is_symlink()
+    assert (t3_linked / "skills" / "alpha").resolve() == (content / "skills" / "alpha").resolve()
+    for inst in (
+        home / ".gemini" / "config" / "AGENTS.md",
+        t3_cfg / "AGENTS.md",
+        t3_linked / "AGENTS.md",
+    ):
+        text = inst.read_text(encoding="utf-8")
+        assert "Antigravity overlay" in text
+        assert core.BEGIN_MARKER in text
+    # Deduplicated symlinked skills dir must not emit duplicate skill targets.
+    skill_targets = [check.target for check in report.checks if check.kind == "skill"]
+    assert str(t3_linked / "skills" / "alpha") not in skill_targets

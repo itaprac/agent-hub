@@ -69,6 +69,7 @@ def test_usage_returns_finished_rollups_and_server_defaults(server: str, home: P
     assert payload["settings"] == {
         "claude": True,
         "codex": True,
+        "antigravity": True,
         "grok": False,
         "cursor": False,
         "cursorTokenSet": False,
@@ -79,4 +80,5 @@ def test_usage_returns_finished_rollups_and_server_defaults(server: str, home: P
     assert [row["source"] for row in payload["rollups"]["bySource"]] == [
         "claude",
         "codex",
+        "antigravity",
     ]

@@ -14,6 +14,8 @@ def test_packaged_table_contains_all_upstream_agents(home):
     assert {"claude-code", "codex", "cursor", "gemini-cli", "grok", "zed", "eve"} <= agents.keys()
     assert agents["claude-code"].skills_global == home / ".claude/skills"
     assert agents["claude-code"].instructions_global == home / ".claude/CLAUDE.md"
+    assert agents["antigravity"].skills_global == home / ".gemini/config/skills"
+    assert agents["antigravity"].instructions_global == home / ".gemini/config/AGENTS.md"
     assert agents["codex"].universal
     assert agents["codex"].skills_global == home / ".agents/skills"
     assert agents["codex"].instructions_global == home / ".codex/AGENTS.md"
