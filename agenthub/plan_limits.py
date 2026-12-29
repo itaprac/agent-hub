@@ -272,8 +272,8 @@ def statusline_checks(projection: Any, *, apply: bool = False, dry_run: bool = F
     if isinstance(current, dict) and current.get("type") == "command" and current.get("command") == command:
         return [StatusCheck(level="ok", text=label, **fields)]
     if current is not None and not _ours(current):
-        # Never replace the operator's own status line.
-        return [StatusCheck(level="warn", text=f"{label} already runs another status line; leave it unchanged", **fields)]
+        # Never replace the operator's own status line. Not a warning: Sync all counts those as incomplete.
+        return [StatusCheck(level="skip", text=f"{label} already runs another status line; leave it unchanged", **fields)]
     if not apply:
         return [StatusCheck(level="MISSING", text=label, **fields)]
     if not dry_run:

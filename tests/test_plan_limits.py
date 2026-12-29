@@ -13,7 +13,7 @@ from pathlib import Path
 
 import pytest
 
-from agenthub import cli, config, operations, plan_limits, remote, usage, usage_fleet
+from agenthub import cli, config, operations, plan_limits, remote, sync_all, usage, usage_fleet
 from conftest import HUB_TOML, write
 
 SAME_ORIGIN = {"Content-Type": "application/json", "Sec-Fetch-Site": "same-origin"}
@@ -224,10 +224,11 @@ def test_status_reports_a_missing_status_line_and_never_replaces_another(content
     settings = home / ".claude" / "settings.json"
     own = {"statusLine": {"type": "command", "command": "~/bin/my-agent-hub statusline"}}
     settings.write_text(json.dumps(own), encoding="utf-8")
-    # Another status line is a warning, so Apply and Sync still succeed.
+    # Another status line is the operator's choice, so Sync all still counts this Machine as synced.
     report = operations.ContentOperations(content).apply()
     assert report.exit_code == 0
-    assert [check.level for check in report.checks if check.kind == "statusline"] == ["warn"]
+    assert [check.level for check in report.checks if check.kind == "statusline"] == ["skip"]
+    assert sync_all.complete(report.to_dict())
     assert json.loads(settings.read_text(encoding="utf-8")) == own
 
     settings.write_text("{not json", encoding="utf-8")
